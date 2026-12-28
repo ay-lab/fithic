@@ -47,8 +47,8 @@ def loadfastfithicInteractions(interactionsFile, fragsFile):
     x = np.asarray(x)
     y = np.asarray(y)
     z = np.asarray(z)
-    sparseMatrix = sps.coo_matrix((z, (x,y)), shape=(ctr,ctr))
-    rawMatrix = sparseMatrix + sparseMatrix.T
+    sparseMatrix = sps.coo_matrix((z, (x,y)), shape=(ctr,ctr)).tocsr()
+    rawMatrix = sparseMatrix + sparseMatrix.T - sps.diags(sparseMatrix.diagonal(), format='csr')
     endT = time.time()
     print("Sparse matrix creation took %s seconds" % (endT-startT))
     return rawMatrix, revFrag
@@ -117,7 +117,7 @@ def addZeroBiases(lst, vctr):
 def dropcols_coo(M, idx_to_drop):
     idx_to_drop = np.unique(idx_to_drop)
     C = M.tocoo()
-    keep = ~np.in1d(C.col, idx_to_drop)
+    keep = ~np.isin(C.col, idx_to_drop)
     C.data, C.row, C.col = C.data[keep], C.row[keep], C.col[keep]
     C.col -= idx_to_drop.searchsorted(C.col) # decrement column indices
     C._shape = (C.shape[0], C.shape[1] - len(idx_to_drop))
@@ -204,7 +204,7 @@ def knightRuizAlg(A, tol=1e-6, f1 = False):
                 break
 
             if np.amax(ynew) >= Delta:
-                ind = np.where(ynew > Delta)[0]
+                ind = np.where(ynew >= Delta)[0]
                 gamma = np.amin((Delta - y[ind]) / ap[ind])
                 y += gamma * ap
                 break
@@ -232,12 +232,10 @@ def knightRuizAlg(A, tol=1e-6, f1 = False):
             eta = max(eta, g * eta_o ** 2.0)
         eta = max(min(eta, etamax), stop_tol / res_norm)
         if f1:
-            print ("%03i %06i %03.3f %e %e \n") % \
-                (i, k, res_norm, rt, rout),
+            print("%03i %06i %03.3f %e %e \n" % (i, k, res_norm, rt, rout))
             res.append(res_norm)
     if f1:
-        print ("Matrix - vector products = %06i\n") % \
-            (MVP),
+        print("Matrix - vector products = %06i\n" % (MVP))
 
     return [x,i,k]
 

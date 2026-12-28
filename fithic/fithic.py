@@ -254,9 +254,9 @@ def main():
     global biasUpperBound
     biasLowerBound = 0.5
     biasUpperBound = 2
-    if args.biasLowerBound:
+    if args.biasLowerBound is not None:
         biasLowerBound = args.biasLowerBound
-    if args.biasUpperBound:
+    if args.biasUpperBound is not None:
         biasUpperBound = args.biasUpperBound
     if biasLowerBound > biasUpperBound:
         print("Invalid Option. Bias lower bound is greater than bias upper bound. Please fix.")
@@ -367,9 +367,11 @@ def main():
         # the parameter "observedInterAllSum" is already present
         splinefitst=time.time()
         print("Spline fit Pass %s starting..." % i)
+        outliersline = SortedList()
+        outliersdist = SortedList()
         splineX,splineY,residual,outliersline, outliersdist, FDRX, FDRY= fit_Spline(mainDic,x,y,yerr,contactCountsFile,os.path.join(outputPath,libName+".spline_pass"+str(i)),biasDic, outliersline, outliersdist, observedIntraInRangeSum, possibleIntraInRangeCount, possibleInterAllCount, observedInterAllCount, observedIntraAllSum, observedInterAllSum, biasLowerBound, biasUpperBound, resolution, i)
         splinefiten = time.time()
-        print("Spline fit Pass %s completed. Time took %s" % (i,(splinefit1en-splinefit1st)))
+        print("Spline fit Pass %s completed. Time took %s" % (i,(splinefiten-splinefitst)))
 
         if visual:
             compare_Spline_FDR(FDRXinit, FDRYinit, FDRX, FDRY, os.path.join(outputPath, libName+".spline_FDR_comparison"),str(i))
@@ -597,7 +599,7 @@ def generate_FragPairs(observedInterAllCount, observedInterAllSum, binStats, fra
             if (len(allFragsDic[ch]) == 0):
                 # current chromosome has no associated fragment satisfying the given mappability threshold
                 # report this incident
-                print("ERROR - the chromosome " + str(ch) + " has " + len(allFragsDic[ch]) + " valid fragments/bins and should be removed from the input fragment information !!! ")                
+                print("ERROR - the chromosome " + str(ch) + " has " + str(len(allFragsDic[ch])) + " valid fragments/bins and should be removed from the input fragment information !!! ")
             else:
                 maxFrags[ch]=max([int(i)-resolution/2 for i in allFragsDic[ch]])
                 noOfFrags+=len(allFragsDic[ch])
@@ -611,7 +613,7 @@ def generate_FragPairs(observedInterAllCount, observedInterAllSum, binStats, fra
                 binTracker = 0
                 possibleIntraInRangeCountPerChr = 0
                 for intxnDistance in range(0,int(maxFrag+1),resolution):
-                    npairs = n-d
+                    npairs = max(0, n-d)
                     d+=1
                     if myUtils.in_range_check(intxnDistance,distLowThres,distUpThres):
                         minPossibleGenomicDist = min(minPossibleGenomicDist, intxnDistance)
@@ -639,7 +641,6 @@ def generate_FragPairs(observedInterAllCount, observedInterAllSum, binStats, fra
                         currBin[7]+=npairs
                         currBin[1]+=npairs
                         currBin[3]+=(float(intxnDistance/distScaling)*npairs)
-                        possibleIntraInRangeCountPerChr += npairs
                 # number of all possible inter-chromosomal fragment pairs 
                 # involving the current chromosome
                 possibleInterAllCount+=n*(noOfFrags-n)
@@ -1066,7 +1067,7 @@ def fit_Spline(mainDic,x,y,yerr,infilename,outfilename,biasDic,outliersline,outl
             distToLookUp=max(interxn.getDistance(),min(x))
             distToLookUp=min(distToLookUp,max(x))
             i=min(bisect.bisect_left(splineX, distToLookUp),len(splineX)-1)
-            prior_p=newSplineY[i]*(bias1*bias2) 
+            prior_p=min(max(newSplineY[i]*(bias1*bias2), 0.0), 1.0)
             p_val=scsp.bdtrc(interxn.getCount()-1,observedIntraInRangeSum,prior_p)
             # add - sourya
             # computing expected contact count
@@ -1097,7 +1098,7 @@ def fit_Spline(mainDic,x,y,yerr,infilename,outfilename,biasDic,outliersline,outl
             # end add - sourya            
         else:
             if allReg or interOnly:
-                prior_p=interChrProb*(bias1*bias2)
+                prior_p=min(max(interChrProb*(bias1*bias2), 0.0), 1.0)
                 p_val=scsp.bdtrc(interxn.getCount()-1,observedInterAllSum,prior_p)
                 interCount += 1
                 # add - sourya
@@ -1135,8 +1136,9 @@ def fit_Spline(mainDic,x,y,yerr,infilename,outfilename,biasDic,outliersline,outl
         else:
             # sourya - tried using observedInterAllCount
             if 1:
-                outlierThres=1.0/(possibleIntraInRangeCount+observedInterAllCount)
-                q_vals=myStats.benjamini_hochberg_correction(p_vals, observedInterAllCount+possibleIntraInRangeCount)
+                total_tests = observedInterAllCount + possibleIntraInRangeCount
+                outlierThres = (1.0 / total_tests) if total_tests > 0 else 0.0
+                q_vals = myStats.benjamini_hochberg_correction(p_vals, total_tests)
             # sourya - tried using observedInterAllSum
             if 0:
                 outlierThres=1.0/(possibleIntraInRangeCount+observedInterAllSum)
@@ -1152,15 +1154,15 @@ def fit_Spline(mainDic,x,y,yerr,infilename,outfilename,biasDic,outliersline,outl
         else:
             # sourya - tried using observedInterAllCount
             if 1:
-                outlierThres = 1.0/observedInterAllCount
-                q_vals=myStats.benjamini_hochberg_correction(p_vals, observedInterAllCount)
+                outlierThres = (1.0 / observedInterAllCount) if observedInterAllCount > 0 else 0.0
+                q_vals = myStats.benjamini_hochberg_correction(p_vals, observedInterAllCount)
             # sourya - tried using observedInterAllSum
             if 0:
                 outlierThres = 1.0/observedInterAllSum
                 q_vals=myStats.benjamini_hochberg_correction(p_vals, observedInterAllSum)
     else:
-        outlierThres = 1.0/possibleIntraInRangeCount
-        q_vals=myStats.benjamini_hochberg_correction(p_vals, possibleIntraInRangeCount)
+        outlierThres = (1.0 / possibleIntraInRangeCount) if possibleIntraInRangeCount > 0 else 0.0
+        q_vals = myStats.benjamini_hochberg_correction(p_vals, possibleIntraInRangeCount)
     print("Outlier threshold is... %s" % (outlierThres))
 
     #now we write the values back to the file
@@ -1214,7 +1216,8 @@ def fit_Spline(mainDic,x,y,yerr,infilename,outfilename,biasDic,outliersline,outl
 
         if p_val<outlierThres:
             outliersline.add(count)
-            outliersdist.add(abs(midPoint1-midPoint2))
+            if chr1 == chr2:
+                outliersdist.add(abs(midPoint1-midPoint2))
         count+=1
     outfile.close()
     infile.close()
