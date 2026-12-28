@@ -24,10 +24,12 @@ import sys
 import math
 #from optparse import OptionParser
 import argparse
+from collections import defaultdict
 import networkx as nx
 #from queue import heapq
 import gzip
 import heapq
+import numpy as np
 
 #==========================================================
 # this function returns the element below which top K % of 
@@ -190,44 +192,32 @@ def main():
         print('OutDir: ', str(OutDir))
 
     #====================
-    # generate a file containing the list of chromosomes in the current file
+    # Read input interactions in a single pass, grouping intra-chromosomal rows by chromosome
     #====================
-    t = os.path.basename(os.path.realpath(OutFile))
-    # temp_ChrName_File = OutDir + '/' + t[0:(t.rfind('.')-1)] + '_chrName.bed'
-    temp_ChrName_File = OutDir + '/' + t[0:t.rfind('.')] + '_chrName.bed'
-    print('temp_ChrName_File: ', str(temp_ChrName_File))
-    if (gzip_inp == 1):
-        if (headerInp == 1):
-            currcmd = "zcat " + str(InpFile) + "| awk \'{if (NR>1) {print $1}}\' - | sort -k1,1 | uniq > " + str(temp_ChrName_File)
-        else:
-            currcmd = "zcat " + str(InpFile) + "| cut -f1 | sort -k1,1 | uniq > " + str(temp_ChrName_File)
-    else:
-        if (headerInp == 1):
-            currcmd = "cat " + str(InpFile) + "| awk \'{if (NR>1) {print $1}}\' - | sort -k1,1 | uniq > " + str(temp_ChrName_File)
-        else:
-            currcmd = "cat " + str(InpFile) + "| cut -f1 | sort -k1,1 | uniq > " + str(temp_ChrName_File)
-    os.system(currcmd)
+    target_chr_set = set()
+    chr_interactions = defaultdict(list)
+    open_fn = gzip.open if gzip_inp else open
+    with open_fn(InpFile, 'rt') as fp_in:
+        if headerInp == 1:
+            next(fp_in, None)
+        for line in fp_in:
+            linecontents = line.rstrip().split()
+            if not linecontents:
+                continue
+            chr1 = linecontents[0]
+            target_chr_set.add(chr1)
+            if len(linecontents) >= max(4, CCCol, PValCol, QValCol) and chr1 == linecontents[2]:
+                chr_interactions[chr1].append(
+                    (
+                        float(linecontents[1]),
+                        float(linecontents[3]),
+                        int(linecontents[CCCol - 1]),
+                        float(linecontents[PValCol - 1]),
+                        float(linecontents[QValCol - 1]),
+                    )
+                )
 
-    #====================
-    # now read the file containing the list of chromosomes 
-    # and store it in a structure
-    #====================
-    # list of chromosomes to be experimented
-    TargetChrList = []
-    # for i in range(1, 23):
-    #     curr_chr = 'chr' + str(i)
-    #     TargetChrList.append(curr_chr)
-    # TargetChrList.append('chrX')
-    # TargetChrList.append('chrY')
-    
-    chrp_in = open(temp_ChrName_File, 'r')
-    while True:
-        l = chrp_in.readline()
-        if not l: 
-            break
-        contents = l.rstrip().split()
-        TargetChrList.append(contents[0])
-    chrp_in.close()
+    TargetChrList = sorted(target_chr_set)
 
     # print the input chromosome list
     print('List of chromosomes considered: ', str(TargetChrList))
@@ -251,30 +241,8 @@ def main():
         if 1:
             print('Processing the chromosome: ', str(curr_chr))
 
-        # extract the interactions of current chromosome from the complete set of interactions
-        # file names are provided according to the chromosome name
-        tempchrdumpfile = OutDir + '/Temp_' + str(curr_chr) + '_Dump.bed'
-        if (headerInp == 1):
-            if (gzip_inp == 1):
-                # comment - sourya
-                # uses q-value threshold
-                # awkcmd = "zcat " + str(InpFile) + " | awk \'{if (NR>1 && $1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\" && $7 <=" + str(qvalue_threshold) + "){print $0}}\' -  > " + str(tempchrdumpfile)
-                # modification - sourya
-                # just dump the significant loops for this chromosome
-                awkcmd = "zcat " + str(InpFile) + " | awk \'{if (NR>1 && $1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\"){print $0}}\' -  > " + str(tempchrdumpfile)
-            else:
-                awkcmd = "cat " + str(InpFile) + " | awk \'{if (NR>1 && $1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\"){print $0}}\' -  > " + str(tempchrdumpfile)
-        else:
-            if (gzip_inp == 1):
-                awkcmd = "zcat " + str(InpFile) + " | awk \'{if ($1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\"){print $0}}\' -  > " + str(tempchrdumpfile)
-            else:
-                awkcmd = "cat " + str(InpFile) + " | awk \'{if ($1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\"){print $0}}\' -  > " + str(tempchrdumpfile)
-
-        print(awkcmd)
-        os.system(awkcmd)
-
-        # check the number of dumped interactions
-        num_Int = sum(1 for line in open(tempchrdumpfile))
+        curr_rows = chr_interactions.get(curr_chr, [])
+        num_Int = len(curr_rows)
         print('Number of interactions for the current chromosome: ', str(num_Int))
 
         if (num_Int == 0):
@@ -294,50 +262,70 @@ def main():
         # create a dictionary for storing the interactions
         CurrChrDict = dict()
 
-        # now scan through the interactions of the extracted chromosome 
+        # scan through the interactions of the extracted chromosome
         # and create a dictionary whose keys are the interacting bin numbers
-        with open(tempchrdumpfile, 'r') as fp:
-            for line in fp:
-                linecontents = (line.rstrip()).split()
-                # we set the bin number according to the end coordinate
-                bin1 = int(float(linecontents[1])+(bin_size/2)) / bin_size
-                #bin1 = int(linecontents[2]) / bin_size
-                bin2 = int(float(linecontents[3])+(bin_size/2)) / bin_size
-                #bin2 = int(linecontents[5]) / bin_size
-                if (bin1 < bin2):
-                    curr_key = (bin1, bin2)
-                else:
-                    curr_key = (bin2, bin1)
-                # assign the key to the dictionary
-                # add the contact count, P value and Q value information as well
-                CurrChrDict.setdefault(curr_key, Interaction(int(linecontents[CCCol-1]), float(linecontents[PValCol - 1]), float(linecontents[QValCol - 1])))
-                # add the node to the given graph as well
-                G.add_node(curr_key)
-                if 0:
-                    print('Current interaction: ', str(line), '  ------ curr_key: ', curr_key)
+        half_bin = bin_size / 2
+        for mid1_f, mid2_f, cc_val, pval_f, qval_f in curr_rows:
+            bin1 = int(mid1_f + half_bin) / bin_size
+            bin2 = int(mid2_f + half_bin) / bin_size
+            if bin1 < bin2:
+                curr_key = (bin1, bin2)
+            else:
+                curr_key = (bin2, bin1)
+            CurrChrDict.setdefault(curr_key, Interaction(cc_val, pval_f, qval_f))
+            G.add_node(curr_key)
 
-        # now check the nodes of G
-        # assign edges of G according to the 8 / 4 connectivity rule (according to the input parameter)
+        # assign edges of G according to the 8 / 4 connectivity rule in O(N) via spatial hashing
         nodelist = list(G.nodes())
+        all_exact_int = all((k[0] == int(k[0]) and k[1] == int(k[1])) for k in nodelist)
+        if all_exact_int:
+            node_set = set(nodelist)
+            if connectivity_rule == 8:
+                offsets = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
+            elif connectivity_rule == 4:
+                offsets = ((-1, 0), (1, 0), (0, -1), (0, 1))
+            else:
+                offsets = ()
+            for node1 in nodelist:
+                b1, b2 = node1
+                for db1, db2 in offsets:
+                    node2 = (b1 + db1, b2 + db2)
+                    if node2 in node_set and node1 < node2:
+                        G.add_edge(node1, node2)
+        else:
+            # General O(N) unit-cell grid hash for non-integer float keys
+            grid = defaultdict(list)
+            for node in nodelist:
+                grid[(math.floor(node[0]), math.floor(node[1]))].append(node)
+            for (gx, gy), cell_nodes in grid.items():
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        neigh = grid.get((gx + dx, gy + dy))
+                        if not neigh:
+                            continue
+                        for node1 in cell_nodes:
+                            for node2 in neigh:
+                                if node1 >= node2:
+                                    continue
+                                if connectivity_rule == 8:
+                                    if abs(node1[0] - node2[0]) <= 1 and abs(node1[1] - node2[1]) <= 1:
+                                        G.add_edge(node1, node2)
+                                elif connectivity_rule == 4:
+                                    if (abs(node1[0] - node2[0]) + abs(node1[1] - node2[1])) <= 1:
+                                        G.add_edge(node1, node2)
 
-        for i in range(len(nodelist) - 1):
-            node1 = nodelist[i]
-            for j in range(i+1, len(nodelist)):
-                node2 = nodelist[j]
-                if 0:
-                    print('Checking the edge between node 1: ', node1, '  and node 2: ', node2)
-                # check if there should be an edge between node1 and node2
-                # according to the desired connectivity rule
-                if (connectivity_rule == 8):
-                    if (abs(node1[0] - node2[0]) <= 1) and (abs(node1[1] - node2[1]) <= 1):
-                        G.add_edge(node1, node2)
-                        if 0:
-                            print('8 connectivity Edge between node 1: ', node1, '  and node 2: ', node2)
-                if (connectivity_rule == 4):
-                    if ((abs(node1[0] - node2[0]) + abs(node1[1] - node2[1])) <= 1):
-                        G.add_edge(node1, node2)
-                        if 0:
-                            print('4 connectivity Edge between node 1: ', node1, '  and node 2: ', node2)
+        # Pre-index integer keys of CurrChrDict for O(log M) bounding-box occupancy counts
+        int_keys = sorted(
+            (int(k[0]), int(k[1]))
+            for k in CurrChrDict
+            if k[0] == int(k[0]) and k[1] == int(k[1])
+        )
+        if int_keys:
+            chr_b1_arr = np.fromiter((k[0] for k in int_keys), dtype=np.int64, count=len(int_keys))
+            chr_b2_arr = np.fromiter((k[1] for k in int_keys), dtype=np.int64, count=len(int_keys))
+        else:
+            chr_b1_arr = np.empty(0, dtype=np.int64)
+            chr_b2_arr = np.empty(0, dtype=np.int64)
 
         # check the edges of G
         edgelist = list(G.edges())
@@ -395,12 +383,13 @@ def main():
             # now get the percentage of bin pairs within this set of connected component
             # having a significant interaction
             total_possible_bin_pairs = (max_idx_bin1 - min_idx_bin1 + 1) * (max_idx_bin2 - min_idx_bin2 + 1)
-            possible_bin_pairs = 0
-            for b1 in range(min_idx_bin1, (max_idx_bin1 + 1)):
-                for b2 in range(min_idx_bin2, (max_idx_bin2 + 1)):
-                    bin_pair_key = (b1, b2)
-                    if bin_pair_key in CurrChrDict:
-                        possible_bin_pairs = possible_bin_pairs + 1
+            if len(chr_b1_arr) > 0:
+                lo = int(np.searchsorted(chr_b1_arr, min_idx_bin1, side='left'))
+                hi = int(np.searchsorted(chr_b1_arr, max_idx_bin1, side='right'))
+                b2_slice = chr_b2_arr[lo:hi]
+                possible_bin_pairs = int(np.count_nonzero((b2_slice >= min_idx_bin2) & (b2_slice <= max_idx_bin2)))
+            else:
+                possible_bin_pairs = 0
             
             # % of bin pairs within the region spanned by this connected component
             # having significant interaction
@@ -517,6 +506,8 @@ def main():
                 # from this particular connected component
                 # that will be used in the final set of interactions
                 Final_Rep_Key_List = []
+                cell_w = max(1, int(math.floor(NeighborHoodBinThr / bin_size)) + 1)
+                rep_grid = defaultdict(list)
 
                 # now extract elements from the constructed queue
                 while (len(Curr_Comp_Tuple_List) > 0):
@@ -524,58 +515,31 @@ def main():
                     if 0:
                         print('extracted element from heap: ', curr_elem)
 
-                    #===================================
-                    # earlier condition - 1 - sourya
-                    # consider only those interactions
-                    # which have sufficient values of both contact count
-                    # and q-values
-                    
-                    # # terminating condition - do not consider elements 
-                    # # with lower log 10 Q values than the custom_logqval
-                    # if ((curr_elem[0] * (-1)) < custom_logqval):
-                    #     break
-
-                    # # coninue if the contact count falls below the designated threshold
-                    # if ((curr_elem[1] * (-1)) < custom_cc):
-                    #     continue
-                    #===================================
-                    # modified condition - sourya
-                    # consider those interactions having 
-                    # significance value > K percentile
                     if ((SortOrder == 0) and (curr_elem[0] > custom_qval)) or ((SortOrder == 1) and (curr_elem[0] < custom_qval)):
                         break
-                    #===================================
 
-                    # if this is the first element 
-                    # then insert they key in the candidate set of interactions
-                    if (len(Final_Rep_Key_List) == 0):
-                        subl = [curr_elem[2], curr_elem[3]]
-                        Final_Rep_Key_List.append(subl)
-                        if 0:
-                            print('\t\t *** inserted element in the final list: ', str(subl), '  generated Final_Rep_Key_List: ', str(Final_Rep_Key_List))
-                        continue
-
-                    # otherwise, check with the existing interactions
-                    # and do not include if the bin falls within a certain 
-                    # neighborhood of earlier included interactions
-                    # the neighborhood is already mentioned via command line parameters
+                    cx, cy = curr_elem[2], curr_elem[3]
+                    gx = int(math.floor(cx / cell_w))
+                    gy = int(math.floor(cy / cell_w))
                     flag = False
-                    for i in range(len(Final_Rep_Key_List)):
-                        # both ends of the bins should be within neighborhood thresholds
-                        # of existing contacts
-                        if (((abs(Final_Rep_Key_List[i][0] - curr_elem[2])) * bin_size) <= NeighborHoodBinThr) and (((abs(Final_Rep_Key_List[i][1] - curr_elem[3])) * bin_size) <= NeighborHoodBinThr):
-                            flag = True
-                            if 0:
-                                print(' --- current element is within neighborhood of the bins indexed by ', i, '  of Final_Rep_Key_List')
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            bucket = rep_grid.get((gx + dx, gy + dy))
+                            if not bucket:
+                                continue
+                            for rx, ry in bucket:
+                                if ((abs(rx - cx) * bin_size) <= NeighborHoodBinThr) and ((abs(ry - cy) * bin_size) <= NeighborHoodBinThr):
+                                    flag = True
+                                    break
+                            if flag:
+                                break
+                        if flag:
                             break
-                    
-                    if (flag == False):
-                        # there is no such neighborhood constraints
-                        # include the bin
-                        subl = [curr_elem[2], curr_elem[3]]
+
+                    if not flag:
+                        subl = [cx, cy]
                         Final_Rep_Key_List.append(subl)
-                        if 0:
-                            print('\t\t *** inserted element in the final list: ', str(subl), '  generated Final_Rep_Key_List: ', str(Final_Rep_Key_List))
+                        rep_grid[(gx, gy)].append((cx, cy))
                         
                 # now print the candidate interactions 
                 # of the current component
@@ -641,6 +605,8 @@ def main():
                 # from this particular connected component
                 # that will be used in the final set of interactions
                 Final_Rep_Key_List = []
+                cell_w = max(1, int(math.floor(NeighborHoodBinThr / bin_size)) + 1)
+                rep_grid = defaultdict(list)
 
                 if 1:
                     print(' **** Processing the connected component ===== number of elements: ', len(Curr_Comp_Tuple_List))
@@ -653,36 +619,28 @@ def main():
                     if 0:
                         print('extracted element from heap: ', curr_elem)
 
-                    # if this is the first element 
-                    # then insert they key in the candidate set of interactions
-                    if (len(Final_Rep_Key_List) == 0):
-                        subl = [curr_elem[2], curr_elem[3]]
-                        Final_Rep_Key_List.append(subl)
-                        if 0:
-                            print('*** inserted element in the final list: ', str(subl))
-                        continue
-
-                    # otherwise, check with the existing interactions
-                    # and do not include if the bin falls within a certain 
-                    # neighborhood of earlier included interactions
-                    # the neighborhood is already mentioned via command line parameters
+                    cx, cy = curr_elem[2], curr_elem[3]
+                    gx = int(math.floor(cx / cell_w))
+                    gy = int(math.floor(cy / cell_w))
                     flag = False
-                    for i in range(len(Final_Rep_Key_List)):
-                        # both ends of the bins should be within neighborhood thresholds
-                        # of existing contacts
-                        if (((abs(Final_Rep_Key_List[i][0] - curr_elem[2])) * bin_size) <= NeighborHoodBinThr) and (((abs(Final_Rep_Key_List[i][1] - curr_elem[3])) * bin_size) <= NeighborHoodBinThr):
-                            flag = True
-                            if 0:
-                                print(' --- current element is within neighborhood of the existing (included) bin ', Final_Rep_Key_List[i])
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            bucket = rep_grid.get((gx + dx, gy + dy))
+                            if not bucket:
+                                continue
+                            for rx, ry in bucket:
+                                if ((abs(rx - cx) * bin_size) <= NeighborHoodBinThr) and ((abs(ry - cy) * bin_size) <= NeighborHoodBinThr):
+                                    flag = True
+                                    break
+                            if flag:
+                                break
+                        if flag:
                             break
 
-                    if (flag == False):
-                        # there is no such neighborhood constraints
-                        # include the bin
-                        subl = [curr_elem[2], curr_elem[3]]
+                    if not flag:
+                        subl = [cx, cy]
                         Final_Rep_Key_List.append(subl)
-                        if 0:
-                            print('*** inserted element in the final list: ', str(subl))
+                        rep_grid[(gx, gy)].append((cx, cy))
 
                 # now print the candidate interactions 
                 # of the current component
@@ -709,11 +667,6 @@ def main():
 
 
             #==================================================
-
-        # remove the temporary chromosome specific interaction dump file
-        # in the current iteration
-        sys_cmd = "rm " + str(tempchrdumpfile)
-        os.system(sys_cmd)
 
     # after processing all the chromosomes, now close the output interaction file
     fp_outInt.close()

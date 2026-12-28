@@ -402,43 +402,40 @@ def read_Interactions(contactCountsFile, biasFile, outliers=None):
 
     linectr = 0
     outlierposctr = 0
+    n_outliers = len(outliers) if outliers is not None else 0
+    next_outlier = outliers[0] if n_outliers > 0 else -1
+    low_t = distLowThres
+    up_t = distUpThres
     #Loop through every line in the contactCountsFile
     with gzip.open(contactCountsFile, 'rt') as f:
         for lines in f:
-            if outliers != None and outlierposctr<len(outliers):
-                if linectr == outliers[outlierposctr]:
-                    linectr+=1
-                    outlierposctr+=1
-                    continue
-            ch1,mid1,ch2,mid2,contactCount=lines.split()
-            #create the interaction
-            contactCount=float(contactCount)
-            interxn=myUtils.Interaction([ch1, int(mid1), ch2, int(mid2)])
-            interxn.setCount(contactCount)
-            interactionType = interxn.getType(distLowThres,distUpThres)
-            if interactionType=='inter':
-                observedInterAllSum += interxn.getCount()
-                observedInterAllCount +=1
-            else: # any type of intra
-                observedIntraAllSum +=interxn.getCount()
-                observedIntraAllCount +=1
-                if interactionType=='intraInRange':
-                    # only the intra chromosomal interactions within the specified distance thresholds
-                    # are put in the dictionary "mainDic"
-                    #interxn.setDistance(interxn.getDistance()+(1000-interxn.getDistance()) % 1000)
-                    minObservedGenomicDist=min(minObservedGenomicDist,interxn.getDistance())
-                    maxObservedGenomicDist=max(maxObservedGenomicDist,interxn.getDistance())
-                    # check if the specified distance of this interaction
-                    # exists in the dictionary containing interaction distances
-                    # otherwise append the current distance
-                    if interxn.getDistance() not in mainDic:
-                        # default entry of the dictionary: two zeros: Npairs and TotalContactCount
-                        mainDic[interxn.getDistance()] = [0,0]
-                    # add the contact count and the current pair information
-                    mainDic[interxn.getDistance()][1]+=interxn.getCount()
-                    observedIntraInRangeSum +=interxn.getCount()
-                    observedIntraInRangeCount +=1
-            linectr+=1
+            if linectr == next_outlier:
+                linectr += 1
+                outlierposctr += 1
+                next_outlier = outliers[outlierposctr] if outlierposctr < n_outliers else -1
+                continue
+            ch1, mid1, ch2, mid2, contactCount = lines.split()
+            cnt = int(float(contactCount))
+            if ch1 != ch2:
+                observedInterAllSum += cnt
+                observedInterAllCount += 1
+            else:
+                observedIntraAllSum += cnt
+                observedIntraAllCount += 1
+                dist = abs(int(mid1) - int(mid2))
+                if (low_t == -1 or (low_t > -1 and dist >= low_t)) and (up_t == -1 or (up_t > -1 and dist <= up_t)):
+                    if dist < minObservedGenomicDist:
+                        minObservedGenomicDist = dist
+                    if dist > maxObservedGenomicDist:
+                        maxObservedGenomicDist = dist
+                    entry = mainDic.get(dist)
+                    if entry is None:
+                        mainDic[dist] = [0, cnt]
+                    else:
+                        entry[1] += cnt
+                    observedIntraInRangeSum += cnt
+                    observedIntraInRangeCount += 1
+            linectr += 1
     endT = time.time()
     print("Interactions file read. Time took %s" % (endT-startT))
     with open(logfile, 'w') as log:
@@ -703,12 +700,16 @@ def generate_FragPairs(observedInterAllCount, observedInterAllSum, binStats, fra
                 for x in range(templen):
                     binTracker = 0
                     d = 0
-                    for y in range(x+1,templen):
-                        intxnDistance = abs(float(fragsPerChr[x])-float(fragsPerChr[y]))
-                        if myUtils.in_range_check(intxnDistance, distLowThres,distUpThres):
-                            possibleIntraInRangeCountPerChr += 1 
-                        else:
-                            continue
+                    fx = fragsPerChr[x]
+                    if distLowThres < -1 or distUpThres < -1:
+                        y_start = templen
+                        y_end = templen
+                    else:
+                        y_start = x + 1 if distLowThres == -1 else bisect.bisect_left(fragsPerChr, fx + distLowThres, x + 1)
+                        y_end = templen if distUpThres == -1 else bisect.bisect_right(fragsPerChr, fx + distUpThres, y_start)
+                    for y in range(y_start, y_end):
+                        intxnDistance = abs(float(fx)-float(fragsPerChr[y]))
+                        possibleIntraInRangeCountPerChr += 1
                         maxPossibleGenomicDist = max(maxPossibleGenomicDist, intxnDistance)
                         minPossibleGenomicDist = min(minPossibleGenomicDist, intxnDistance)
                         npairs = templen-d
@@ -1014,13 +1015,45 @@ def fit_Spline(mainDic,x,y,yerr,infilename,outfilename,biasDic,outliersline,outl
     # declare list of expected contact counts
     expCC_List=[]
     # end add - sourya
+
+    min_x = min(x)
+    max_x = max(x)
+    splineX_arr = np.asarray(splineX, dtype=np.float64)
+    newSplineY_arr = np.asarray(newSplineY, dtype=np.float64)
+    max_spline_idx = len(splineX) - 1
+
+    # Batch indices & inputs for vectorized searchsorted + scsp.bdtrc
+    intra_idxs = []
+    intra_dists = []
+    intra_counts = []
+    intra_bias_prod = []
+    intra_in_bounds = []
+
+    inter_idxs = []
+    inter_counts = []
+    inter_bias_prod = []
+    inter_in_bounds = []
+
+    line_idx = 0
     for line in infile:
         ch1,mid1,ch2,mid2,contactCount=line.rstrip().split()
-        contactCount = float(contactCount)
-        interxn=myUtils.Interaction([ch1, int(mid1), ch2, int(mid2)])
-        interxn.setCount(contactCount)
+        contactCount_int = int(float(contactCount))
         mid1 = int(mid1); mid2 = int(mid2)
-        interactionType = interxn.getType(distLowThres,distUpThres)
+        if ch1 != ch2:
+            interactionType = 'inter'
+            dist = -1
+        else:
+            dist = abs(mid1 - mid2)
+            if (distLowThres == -1 or (distLowThres > -1 and dist >= distLowThres)) and \
+               (distUpThres == -1 or (distUpThres > -1 and dist <= distUpThres)):
+                interactionType = 'intraInRange'
+            elif distLowThres > -1 and dist <= distLowThres:
+                interactionType = 'intraShort'
+            elif distUpThres > -1 and dist > distUpThres:
+                interactionType = 'intraLong'
+            else:
+                interactionType = 'intra'
+
         bias1=1.0; bias2=1.0;  # assumes there is no bias to begin with
         # if the biasDic is not null sets the real bias values
         if biasDic:
@@ -1055,73 +1088,66 @@ def fit_Spline(mainDic,x,y,yerr,infilename,outfilename,biasDic,outliersline,outl
         biasl.append(bias1)
         biasr.append(bias2)
         if (bias1<0 or bias2<0) and interactionType !='inter':
-            prior_p=1.0
-            p_val=1.0
+            p_vals.append(1.0)
+            expCC_List.append(0)
             discardCount+=1
-            # add - sourya
-            # computing expected contact count
-            expected_CC = 0
-            # end add - sourya            
         elif interactionType=='intraInRange' and not interOnly:
-            distToLookUp=max(interxn.getDistance(),min(x))
-            distToLookUp=min(distToLookUp,max(x))
-            i=min(bisect.bisect_left(splineX, distToLookUp),len(splineX)-1)
-            prior_p=newSplineY[i]*(bias1*bias2) 
-            p_val=scsp.bdtrc(interxn.getCount()-1,observedIntraInRangeSum,prior_p)
-            # add - sourya
-            # computing expected contact count
-            # if bias values both are positive then use the probability multiplied by the bias values
-            # otherwise, use the probability value only
-            if ((bias1 >= biasLowerBound) and (bias1 <= biasUpperBound) and (bias2 >= biasLowerBound) and (bias2 <= biasUpperBound)):
-                expected_CC = (observedIntraInRangeSum * prior_p)
-            else:
-                expected_CC = 0
-            # end add - sourya
+            p_vals.append(1.0)
+            expCC_List.append(0)
+            intra_idxs.append(line_idx)
+            intra_dists.append(dist)
+            intra_counts.append(contactCount_int)
+            intra_bias_prod.append(bias1 * bias2)
+            intra_in_bounds.append(
+                (bias1 >= biasLowerBound) and (bias1 <= biasUpperBound)
+                and (bias2 >= biasLowerBound) and (bias2 <= biasUpperBound)
+            )
             intraInRangeCount +=1
         elif interactionType =='intraShort' and not interOnly:
-            prior_p=1.0
-            p_val=1.0
+            p_vals.append(1.0)
+            expCC_List.append(0)
             intraVeryProximalCount += 1
-            # add - sourya
-            # computing expected contact count
-            expected_CC = 0
-            # end add - sourya
         elif interactionType =='intraLong' and not interOnly:
-            prior_p=1.0
-            #p_val=scsp.bdtrc(interxn.getCount()-1, observedIntraAllSum,prior_p) ##RUNBY
-            p_val=1.0
+            p_vals.append(1.0)
+            expCC_List.append(0)
             intraOutOfRangeCount += 1
-            # add - sourya
-            # computing expected contact count
-            expected_CC = 0
-            # end add - sourya            
         else:
             if allReg or interOnly:
-                prior_p=interChrProb*(bias1*bias2)
-                p_val=scsp.bdtrc(interxn.getCount()-1,observedInterAllSum,prior_p)
+                p_vals.append(1.0)
+                expCC_List.append(0)
+                inter_idxs.append(line_idx)
+                inter_counts.append(contactCount_int)
+                inter_bias_prod.append(bias1 * bias2)
+                inter_in_bounds.append(
+                    (bias1 >= biasLowerBound) and (bias1 <= biasUpperBound)
+                    and (bias2 >= biasLowerBound) and (bias2 <= biasUpperBound)
+                )
                 interCount += 1
-                # add - sourya
-                # computing expected contact count
-                if ((bias1 >= biasLowerBound) and (bias1 <= biasUpperBound) and (bias2 >= biasLowerBound) and (bias2 <= biasUpperBound)):
-                    expected_CC = (observedInterAllSum * prior_p)
-                else:
-                    expected_CC = 0
-                # end add - sourya                
             else:
-                p_val=1.0
-                #p_vals.append(p_val)
-                # add - sourya
-                # computing expected contact count
-                expected_CC=0
-                # end add - sourya
-
-        # after the iteration, add p-value in the final list
-        p_vals.append(p_val)
-        # add - sourya
-        # after the iteration, add the expected contact count in the final list
-        expCC_List.append(expected_CC)
-        # end add - sourya
+                p_vals.append(1.0)
+                expCC_List.append(0)
+        line_idx += 1
     infile.close()
+
+    if intra_idxs:
+        dists_arr = np.clip(np.asarray(intra_dists, dtype=np.float64), min_x, max_x)
+        spline_idx = np.minimum(np.searchsorted(splineX_arr, dists_arr, side='left'), max_spline_idx)
+        prior_p_arr = newSplineY_arr[spline_idx] * np.asarray(intra_bias_prod, dtype=np.float64)
+        cnt_arr = np.asarray(intra_counts, dtype=np.float64)
+        p_arr = scsp.bdtrc(cnt_arr - 1, observedIntraInRangeSum, prior_p_arr)
+        exp_arr = np.where(np.asarray(intra_in_bounds, dtype=bool), observedIntraInRangeSum * prior_p_arr, 0.0)
+        for pos, pv, ev in zip(intra_idxs, p_arr.tolist(), exp_arr.tolist()):
+            p_vals[pos] = pv
+            expCC_List[pos] = ev
+
+    if inter_idxs:
+        prior_p_arr = interChrProb * np.asarray(inter_bias_prod, dtype=np.float64)
+        cnt_arr = np.asarray(inter_counts, dtype=np.float64)
+        p_arr = scsp.bdtrc(cnt_arr - 1, observedInterAllSum, prior_p_arr)
+        exp_arr = np.where(np.asarray(inter_in_bounds, dtype=bool), observedInterAllSum * prior_p_arr, 0.0)
+        for pos, pv, ev in zip(inter_idxs, p_arr.tolist(), exp_arr.tolist()):
+            p_vals[pos] = pv
+            expCC_List[pos] = ev
 
     outlierThres = 0
     # Do the BH FDR correction
@@ -1234,24 +1260,17 @@ def fit_Spline(mainDic,x,y,yerr,infilename,outfilename,biasDic,outliersline,outl
 
 def plot_qvalues(q_values,minFDR,maxFDR,increment,outfilename):
     qvalTicks=np.arange(minFDR,maxFDR+increment,increment)
-    significantTicks=[0 for i in range(len(qvalTicks))]
-    qvalBins=[-1 for i in range(len(q_values))]
-    for i, q in enumerate(q_values):
-        if math.isnan(q): q=1 #make sure NaNs are set to 1 
-        qvalBins[i]=int(math.floor(q/increment))
-    
-    for i in range(len(qvalBins)):
-        if qvalBins[i]>=len(qvalTicks):
-            continue
-        significantTicks[qvalBins[i]]+=1
-    
-    # make it cumulative 
-    for i in range(1,len(significantTicks)):
-        significantTicks[i]=significantTicks[i]+significantTicks[i-1]
-    # shift them by 1
-    for i in range(1,len(significantTicks)):
-        significantTicks[-1*i]=significantTicks[-1*i-1]
-    significantTicks[0]=0
+    n_ticks = len(qvalTicks)
+    if len(q_values) > 0:
+        q_arr = np.asarray(q_values, dtype=np.float64)
+        q_arr = np.where(np.isnan(q_arr), 1.0, q_arr)
+        bins = np.floor(q_arr / increment).astype(np.int64)
+        valid = (bins >= 0) & (bins < n_ticks)
+        counts = np.bincount(bins[valid], minlength=n_ticks)
+        cum = np.cumsum(counts)
+        significantTicks = [0] + cum[:-1].tolist()
+    else:
+        significantTicks = [0] * n_ticks
 
     if visual==True:
         plt.clf()

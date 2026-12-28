@@ -74,31 +74,28 @@ def returnBias(rawMatrix, perc):
     return biasWZeros
 
 def removeZeroDiagonalCSR(mtx, perc):
-    iteration = 0
-    toRemove = []
-    ctr = 0
-    rowSums = mtx.sum(axis=0)
-    rowSums = list(np.array(rowSums).reshape(-1,))
-    rowSums = list(enumerate(rowSums))
-    rowSums.sort(key=lambda tup: tup[1])
+    rowSums = np.asarray(mtx.sum(axis=0)).ravel()
     size = len(rowSums)
     rem = int(perc * size)
     print("Removing %s percent of most sparse bins" % (perc))
     print("... corresponds to %s total rows" % (rem))
-    valToRemove = rowSums[rem][1]
-    #print(valToRemove)
+    valToRemove = np.partition(rowSums, rem)[rem]
     print("... corresponds to all bins with less than or equal to %s total interactions" % valToRemove)
-    for value in rowSums:
-        if value[1] <= valToRemove:
-            toRemove.append(value[0])
-    list(set(toRemove))
-    toRemove.sort()
-    mtx = dropcols_coo(mtx, toRemove)
-    for num in toRemove:
-        if iteration != 0:
-            num -= iteration
-        removeRowCSR(mtx,num)
-        iteration +=1
+    toRemoveIdx = np.flatnonzero(rowSums <= valToRemove)
+    toRemove = toRemoveIdx.tolist()
+    if len(toRemoveIdx) > 0:
+        C = mtx.tocoo()
+        keep_mask = np.ones(size, dtype=bool)
+        keep_mask[toRemoveIdx] = False
+        remap = np.cumsum(keep_mask) - 1
+        keep_nz = keep_mask[C.row] & keep_mask[C.col]
+        new_n = int(keep_mask.sum())
+        mtx = sps.coo_matrix(
+            (C.data[keep_nz], (remap[C.row[keep_nz]], remap[C.col[keep_nz]])),
+            shape=(new_n, new_n),
+        ).tocsr()
+    else:
+        mtx = mtx.tocsr()
     return [mtx, toRemove]
 
 def computeBiasVector(x):
@@ -110,18 +107,34 @@ def computeBiasVector(x):
     return bias
 
 def addZeroBiases(lst, vctr):
+    if len(lst) == 0:
+        return vctr
+    idx = np.asarray(lst, dtype=np.intp)
+    total = vctr.shape[0] + len(idx)
+    if (len(idx) == 1 or np.all(idx[1:] > idx[:-1])) and idx[0] >= 0 and idx[-1] < total:
+        out = np.full((total,) + vctr.shape[1:], -1, dtype=vctr.dtype)
+        keep = np.ones(total, dtype=bool)
+        keep[idx] = False
+        out[keep] = vctr
+        return out
     for values in lst:
-        vctr = np.insert(vctr,values,-1,axis=0)
+        vctr = np.insert(vctr, values, -1, axis=0)
     return vctr
 
 def dropcols_coo(M, idx_to_drop):
     idx_to_drop = np.unique(idx_to_drop)
+    if len(idx_to_drop) == 0:
+        return M.tocsr()
     C = M.tocoo()
-    keep = ~np.in1d(C.col, idx_to_drop)
-    C.data, C.row, C.col = C.data[keep], C.row[keep], C.col[keep]
-    C.col -= idx_to_drop.searchsorted(C.col) # decrement column indices
-    C._shape = (C.shape[0], C.shape[1] - len(idx_to_drop))
-    return C.tocsr()
+    keep_mask = np.ones(C.shape[1], dtype=bool)
+    keep_mask[idx_to_drop] = False
+    remap = np.cumsum(keep_mask) - 1
+    keep = keep_mask[C.col]
+    new_cols = int(keep_mask.sum())
+    return sps.coo_matrix(
+        (C.data[keep], (C.row[keep], remap[C.col[keep]])),
+        shape=(C.shape[0], new_cols),
+    ).tocsr()
 
 def removeRowCSR(mat, i):
     if not isinstance(mat, sps.csr_matrix):
@@ -262,14 +275,11 @@ def checkBias(biasvec):
 
 def outputBias(biasCol, revFrag, outputFilePath):
     bpath = outputFilePath
-    with gzip.open(bpath,'wt') as biasFile:
-        ctr = 0
-        for values in np.nditer(biasCol):
-            chrommidTup = revFrag[ctr]
-            chrom = chrommidTup[0]
-            mid = chrommidTup[1]
-            biasFile.write("%s\t%s\t%s\n" % (chrom, mid, values))
-            ctr += 1
+    with gzip.open(bpath, 'wt') as biasFile:
+        biasFile.writelines(
+            "%s\t%s\t%s\n" % (chrom, mid, val)
+            for (chrom, mid), val in zip(revFrag, np.asarray(biasCol).ravel())
+        )
 
 def main():
     args = parse_args(sys.argv[3:])
