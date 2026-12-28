@@ -192,42 +192,17 @@ def main():
     #====================
     # generate a file containing the list of chromosomes in the current file
     #====================
-    t = os.path.basename(os.path.realpath(OutFile))
-    # temp_ChrName_File = OutDir + '/' + t[0:(t.rfind('.')-1)] + '_chrName.bed'
-    temp_ChrName_File = OutDir + '/' + t[0:t.rfind('.')] + '_chrName.bed'
-    print('temp_ChrName_File: ', str(temp_ChrName_File))
-    if (gzip_inp == 1):
-        if (headerInp == 1):
-            currcmd = "zcat " + str(InpFile) + "| awk \'{if (NR>1) {print $1}}\' - | sort -k1,1 | uniq > " + str(temp_ChrName_File)
-        else:
-            currcmd = "zcat " + str(InpFile) + "| cut -f1 | sort -k1,1 | uniq > " + str(temp_ChrName_File)
-    else:
-        if (headerInp == 1):
-            currcmd = "cat " + str(InpFile) + "| awk \'{if (NR>1) {print $1}}\' - | sort -k1,1 | uniq > " + str(temp_ChrName_File)
-        else:
-            currcmd = "cat " + str(InpFile) + "| cut -f1 | sort -k1,1 | uniq > " + str(temp_ChrName_File)
-    os.system(currcmd)
-
-    #====================
-    # now read the file containing the list of chromosomes 
-    # and store it in a structure
-    #====================
-    # list of chromosomes to be experimented
-    TargetChrList = []
-    # for i in range(1, 23):
-    #     curr_chr = 'chr' + str(i)
-    #     TargetChrList.append(curr_chr)
-    # TargetChrList.append('chrX')
-    # TargetChrList.append('chrY')
-    
-    chrp_in = open(temp_ChrName_File, 'r')
-    while True:
-        l = chrp_in.readline()
-        if not l: 
-            break
-        contents = l.rstrip().split()
-        TargetChrList.append(contents[0])
-    chrp_in.close()
+    # Read unique chromosome names directly in Python (avoids non-portable zcat on macOS)
+    chr_set = set()
+    open_fn = gzip.open if gzip_inp else open
+    with open_fn(InpFile, 'rt') as fp_in:
+        if headerInp == 1:
+            next(fp_in, None)
+        for line in fp_in:
+            parts = line.rstrip().split()
+            if parts:
+                chr_set.add(parts[0])
+    TargetChrList = sorted(chr_set)
 
     # print the input chromosome list
     print('List of chromosomes considered: ', str(TargetChrList))
@@ -251,27 +226,15 @@ def main():
         if 1:
             print('Processing the chromosome: ', str(curr_chr))
 
-        # extract the interactions of current chromosome from the complete set of interactions
-        # file names are provided according to the chromosome name
+        # extract the interactions of current chromosome directly in Python
         tempchrdumpfile = OutDir + '/Temp_' + str(curr_chr) + '_Dump.bed'
-        if (headerInp == 1):
-            if (gzip_inp == 1):
-                # comment - sourya
-                # uses q-value threshold
-                # awkcmd = "zcat " + str(InpFile) + " | awk \'{if (NR>1 && $1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\" && $7 <=" + str(qvalue_threshold) + "){print $0}}\' -  > " + str(tempchrdumpfile)
-                # modification - sourya
-                # just dump the significant loops for this chromosome
-                awkcmd = "zcat " + str(InpFile) + " | awk \'{if (NR>1 && $1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\"){print $0}}\' -  > " + str(tempchrdumpfile)
-            else:
-                awkcmd = "cat " + str(InpFile) + " | awk \'{if (NR>1 && $1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\"){print $0}}\' -  > " + str(tempchrdumpfile)
-        else:
-            if (gzip_inp == 1):
-                awkcmd = "zcat " + str(InpFile) + " | awk \'{if ($1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\"){print $0}}\' -  > " + str(tempchrdumpfile)
-            else:
-                awkcmd = "cat " + str(InpFile) + " | awk \'{if ($1==\"" + str(curr_chr) + "\" && $3==\"" + str(curr_chr) + "\"){print $0}}\' -  > " + str(tempchrdumpfile)
-
-        print(awkcmd)
-        os.system(awkcmd)
+        with open_fn(InpFile, 'rt') as fp_in, open(tempchrdumpfile, 'w') as fp_tmp:
+            if headerInp == 1:
+                next(fp_in, None)
+            for line in fp_in:
+                parts = line.rstrip().split()
+                if len(parts) >= 3 and parts[0] == curr_chr and parts[2] == curr_chr:
+                    fp_tmp.write(line)
 
         # check the number of dumped interactions
         num_Int = sum(1 for line in open(tempchrdumpfile))
@@ -300,9 +263,9 @@ def main():
             for line in fp:
                 linecontents = (line.rstrip()).split()
                 # we set the bin number according to the end coordinate
-                bin1 = int(float(linecontents[1])+(bin_size/2)) / bin_size
-                #bin1 = int(linecontents[2]) / bin_size
-                bin2 = int(float(linecontents[3])+(bin_size/2)) / bin_size
+                bin1 = int(float(linecontents[1])+(bin_size/2)) // bin_size
+                #bin1 = int(linecontents[2]) // bin_size
+                bin2 = int(float(linecontents[3])+(bin_size/2)) // bin_size
                 #bin2 = int(linecontents[5]) / bin_size
                 if (bin1 < bin2):
                     curr_key = (bin1, bin2)
@@ -432,17 +395,19 @@ def main():
                         print(' Connected component index: ', j, ' curr_key: ', curr_key, ' bin 1 mid: ', curr_key_bin1_mid, ' bin 2 mid: ', curr_key_bin2_mid, ' CC: ', curr_cc, ' Pval: ', curr_pval, ' Qval: ', curr_qval)
                     if (j == 0):
                         # first index
-                        rep_bin_key = curr_key                        
-                    elif (SortOrder == 0) and (curr_pval < CurrChrDict[rep_bin_key]._GetPVal()) and (curr_qval < CurrChrDict[rep_bin_key]._GetQVal()):
-                        # current element has higher statistical significance (lower P or Q value when SortOrder = 0)
                         rep_bin_key = curr_key
-                    elif (SortOrder == 1) and (curr_pval > CurrChrDict[rep_bin_key]._GetPVal()) and (curr_qval > CurrChrDict[rep_bin_key]._GetQVal()):
-                        # current element has higher statistical significance (higher P or Q value when SortOrder = 1)
-                        rep_bin_key = curr_key
-                    elif (curr_pval == CurrChrDict[rep_bin_key]._GetPVal()) and (curr_qval == CurrChrDict[rep_bin_key]._GetQVal()) and (curr_cc > CurrChrDict[rep_bin_key]._GetCC()):
-                        # current element has equal P and Q values
-                        # but higher contact count
-                        rep_bin_key = curr_key
+                    elif (SortOrder == 0):
+                        rep_pval = CurrChrDict[rep_bin_key]._GetPVal()
+                        rep_qval = CurrChrDict[rep_bin_key]._GetQVal()
+                        rep_cc = CurrChrDict[rep_bin_key]._GetCC()
+                        if (curr_qval, curr_pval, -curr_cc) < (rep_qval, rep_pval, -rep_cc):
+                            rep_bin_key = curr_key
+                    elif (SortOrder == 1):
+                        rep_pval = CurrChrDict[rep_bin_key]._GetPVal()
+                        rep_qval = CurrChrDict[rep_bin_key]._GetQVal()
+                        rep_cc = CurrChrDict[rep_bin_key]._GetCC()
+                        if (curr_qval, curr_pval, curr_cc) > (rep_qval, rep_pval, rep_cc):
+                            rep_bin_key = curr_key
 
                 # fix the representative interaction
                 rep_bin1_low = (rep_bin_key[0] - 1) * bin_size
@@ -542,7 +507,7 @@ def main():
                     # modified condition - sourya
                     # consider those interactions having 
                     # significance value > K percentile
-                    if ((SortOrder == 0) and (curr_elem[0] > custom_qval)) or ((SortOrder == 1) and (curr_elem[0] < custom_qval)):
+                    if ((SortOrder == 0) and (curr_elem[0] > custom_qval)) or ((SortOrder == 1) and ((-curr_elem[0]) < custom_qval)):
                         break
                     #===================================
 

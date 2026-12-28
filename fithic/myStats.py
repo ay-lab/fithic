@@ -23,29 +23,22 @@ import numpy as np
 ##############################################################################
 def benjamini_hochberg_correction(p_values, num_total_tests):
 	# assumes that p_values vector might not be sorted
-	pvalsArray=np.array(p_values)
-	order=pvalsArray.argsort()
-	sorted_pvals=np.take(p_values,order)
-	q_values=[1.0 for i in range(len(p_values))]
-	prev_bh_value = 0
-	for i, p_value in enumerate(sorted_pvals):
-		if p_value==1.0:
-			bh_value=1.0
-		else:
-			bh_value = p_value * num_total_tests / (i + 1)
-			# Sometimes this correction can give values greater than 1,
-			# so we set those values at 1
-			bh_value = min(bh_value, 1)
-		#
-		# To preserve monotonicity in the values, we take the
-		# maximum of the previous value or this one, so that we
-		# don't yield a value less than the previous.
-		bh_value = max(bh_value, prev_bh_value)
-		prev_bh_value = bh_value
-		qIndex=order[i]
-		q_values[qIndex] =bh_value
-	#END for
-	return q_values
+	n = len(p_values)
+	if n == 0:
+		return []
+	pvalsArray = np.asarray(p_values, dtype=np.float64)
+	order = pvalsArray.argsort()
+	sorted_pvals = pvalsArray[order]
+	ranks = np.arange(1, n + 1, dtype=np.float64)
+	bh = (sorted_pvals * num_total_tests) / ranks
+	bh = np.minimum(bh, 1.0)
+	bh[sorted_pvals == 1.0] = 1.0
+	# Standard Benjamini-Hochberg monotonicity: step-up cumulative minimum
+	# from largest to smallest p-value (q_(i) = min_{j >= i} min(1, m * p_(j) / j)).
+	bh = np.minimum.accumulate(bh[::-1])[::-1]
+	q_values = np.empty(n, dtype=np.float64)
+	q_values[order] = bh
+	return q_values.tolist()
 
 ################### FUNC meanAndVariance  ##################################
 #### Given an array this function calculates the mean and variance 
